@@ -24,7 +24,8 @@ export function LoginForm() {
           type="tel"
           autoComplete="tel"
           required
-          placeholder="+65 8123 4567"
+          defaultValue="+852"
+          placeholder="+852 9123 4567"
           className="mt-1.5 w-full rounded-xl border border-stone-300 bg-white px-3 py-2.5 text-stone-900 outline-none ring-amber-700/30 placeholder:text-stone-400 focus:ring-2"
         />
         {phoneError ? <p className="mt-1.5 text-sm text-red-700">{phoneError}</p> : null}

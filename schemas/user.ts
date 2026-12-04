@@ -1,8 +1,6 @@
 import { z } from 'zod';
-import { isValidPhoneNumber } from 'libphonenumber-js';
+import { phoneFieldSchema } from '@/utils/phone';
 
 export const newUserSchema = z.object({
-  phone: z.string().nonempty({ message: "Phone number is required" }).refine(v => {
-    return isValidPhoneNumber(v);
-  }, { message: "Invalid phone number" }),
+  phone: phoneFieldSchema,
 });
