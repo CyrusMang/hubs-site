@@ -4,6 +4,7 @@ import { phonePasswordLoginSchema } from '@/schemas/auth';
 import User from "@/models/user";
 import { clearSessionCookie, createSessionCookie, getSessionCookie } from "@/auth/session-cookie";
 import { verify } from '@node-rs/argon2';
+import { redirect } from 'next/navigation';
 import type { FormResponse } from '@/types/common';
 
 export const adminPhonePasswordLogin = async (prevState: FormResponse, formData: FormData): Promise<FormResponse> => {
@@ -17,6 +18,7 @@ export const adminPhonePasswordLogin = async (prevState: FormResponse, formData:
       })),
     }
   }
+  let loggedIn = false;
   try {
     const user = await User.getByIdentifier('phone', validation.data.phone);
     if (user) {
@@ -39,18 +41,18 @@ export const adminPhonePasswordLogin = async (prevState: FormResponse, formData:
         });
         if (validPassword) {
           await createSessionCookie(user);
-          return {
-            success: true,
-          }
+          loggedIn = true;
         }
       }
     }
-    return {
-      success: false,
-      errors: [{
-        path: '.',
-        message: 'Invalid phone/email or password',
-      }],
+    if (!loggedIn) {
+      return {
+        success: false,
+        errors: [{
+          path: '.',
+          message: 'Invalid phone/email or password',
+        }],
+      }
     }
   } catch (e) {
     console.error(e);
@@ -62,6 +64,7 @@ export const adminPhonePasswordLogin = async (prevState: FormResponse, formData:
       }],
     }
   }
+  redirect('/admin');
 };
 
 export const logout = async () => {
