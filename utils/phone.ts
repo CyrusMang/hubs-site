@@ -11,6 +11,15 @@ export const toE164 = (phone: string): string | null => {
   return parsed.format('E.164');
 };
 
+export const phoneOfIdentifiers = (identifiers: { type: string; key: string }[] | undefined): string => {
+  return identifiers?.find((identifier) => identifier.type === 'phone')?.key ?? '';
+};
+
+export const phoneLast4 = (phone: string): string => {
+  const digitsOnly = phone.replace(/\D/g, '');
+  return digitsOnly.slice(-4);
+};
+
 export const phoneFieldSchema = z.string().refine((value) => value.trim().length > 0, {
   message: 'Phone number is required',
 }).transform((value, ctx) => {

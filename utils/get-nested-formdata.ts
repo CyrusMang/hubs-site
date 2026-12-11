@@ -1,26 +1,26 @@
-export function getNestedFormData(formData: FormData): Record<string, any> {
-  const root = {};
+export function getNestedFormData(formData: FormData): Record<string, unknown> {
+  const root: Record<string, unknown> = {};
 
   for (const [key, value] of formData.entries()) {
     const parts = key.split('.');
-    let current: Record<string, any> = root;
+    let current: Record<string, unknown> = root;
 
     for (let i = 0; i < parts.length; i++) {
       const part = parts[i];
       const nextPart = parts[i + 1];
 
-      // If we are at the last part, assign the value
       if (i === parts.length - 1) {
         current[part] = value;
       } else {
-        // If the NEXT part is an integer, the current part must be an array
-        const isNextPartArray = !isNaN(Number(nextPart));
-
-        if (!current[part]) {
+        const isNextPartArray = !Number.isNaN(Number(nextPart));
+        const existing = current[part];
+        if (typeof existing !== 'object' || existing === null) {
           current[part] = isNextPartArray ? [] : {};
         }
-
-        current = current[part];
+        const next = current[part];
+        if (typeof next === 'object' && next !== null) {
+          current = next as Record<string, unknown>;
+        }
       }
     }
   }
