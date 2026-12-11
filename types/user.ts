@@ -1,6 +1,16 @@
 import { newUserSchema } from "@/schemas/user";
-import type { WithId } from "mongodb";
+import type { ObjectId, WithId } from "mongodb";
 import type { z } from "zod";
+
+export type MonthPassType = 'hotdesk_3' | 'hotdesk_5';
+
+export type MonthPassRecord = {
+  enabled: boolean;
+  type: MonthPassType;
+  endDate: string;
+  updatedAt: number;
+  updatedByUserId: ObjectId;
+};
 
 export type UserType = WithId<UserProps>;
 
@@ -19,6 +29,7 @@ export type UserProps = {
   }[];
   whatsapp_num?: string;
   isAdmin?: boolean;
+  monthPass?: MonthPassRecord;
   status: 'active' | 'deleted';
   createdAt: number;
   updatedAt: number;

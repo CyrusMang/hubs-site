@@ -2,44 +2,75 @@
 
 import moment from 'moment';
 import { ObjectId } from 'mongodb';
+import { unstable_rethrow } from 'next/navigation';
 import { requireAdmin } from '@/auth/require-admin';
+import { issuesFrom, unknownError } from '@/lib/action-errors';
+import { hintFor, monthPassStateOf, weekDatesFor } from '@/lib/prepare-charge';
+import { viewFor } from '@/lib/visit-response';
+import { monthPassViewOf, toCheckInView } from '@/lib/visit-view';
 import CheckIn from '@/models/check-in';
 import User from '@/models/user';
-import { checkInInputSchema, checkOutInputSchema, toE164, visitIdSchema } from '@/schemas/check-in';
-import type { ActionError, CheckInView, LookupResult, RemoveResult, VisitResult } from '@/types/check-in';
+import { checkInInputSchema, hintInputSchema, toE164, visitIdSchema } from '@/schemas/check-in';
+import type { CheckInView, HintResult, LookupResult, VisitResult } from '@/types/check-in';
 import { UNDO_WINDOW_SECONDS } from '@/types/check-in';
-import { unstable_rethrow } from 'next/navigation';
+import { hkDateString, hkWeekRange } from '@/utils/hk-time';
+import { phoneOfIdentifiers } from '@/utils/phone';
 
-const unknownError = (): ActionError[] => [{ path: '.', message: 'Unknown error' }];
-
-const issues = (error: { issues: { path: PropertyKey[]; message: string }[] }): ActionError[] => {
-  return error.issues.map((issue) => ({
-    path: issue.path.join('.'),
-    message: issue.message,
-  }));
-};
-
-const phoneOf = (user: User): string => {
-  return user.data.identifiers?.find((identifier) => identifier.type === 'phone')?.key ?? '';
-};
-
-const viewOf = (visit: CheckIn, phone: string): CheckInView => {
+const emptyCustomer = (phone: string): LookupResult => {
   return {
-    id: visit.data._id.toString(),
-    userId: visit.data.userId.toString(),
-    phone,
-    checkedInAt: visit.data.checkedInAt,
-    checkedOutAt: visit.data.checkedOutAt,
+    success: true,
+    customer: {
+      phone,
+      exists: false,
+      userId: null,
+      visitCount: 0,
+      lastVisitAt: null,
+      hasOpenVisit: false,
+      monthPass: null,
+      weekVisitDates: [],
+      chargeHint: null,
+      chargeHintTone: null,
+    },
   };
 };
 
 export const listVisits = async (): Promise<CheckInView[]> => {
   await requireAdmin();
-  const visits = await CheckIn.list();
+  const visits = await CheckIn.listForBoard();
   const userIds = [...new Map(visits.map((visit) => [visit.data.userId.toString(), visit.data.userId])).values()];
   const users = await User.findByObjectIds(userIds);
-  const phones = new Map(users.map((user) => [user.data._id.toString(), phoneOf(user)]));
-  return visits.map((visit) => viewOf(visit, phones.get(visit.data.userId.toString()) ?? ''));
+  const usersById = new Map(users.map((user) => [user.data._id.toString(), user]));
+  const open = visits.filter((visit) => visit.data.checkedOutAt == null && visit.data.voidedAt == null);
+  const datesByUser = new Map<string, string[]>();
+  if (open.length > 0) {
+    const ranges = open.map((visit) => hkWeekRange(visit.data.checkedInAt));
+    const start = Math.min(...ranges.map((range) => range.start));
+    const end = Math.max(...ranges.map((range) => range.end));
+    const openUserIds = [...new Map(open.map((visit) => [visit.data.userId.toString(), visit.data.userId])).values()];
+    const rows = await CheckIn.listCheckInsInRange(openUserIds, start, end);
+    for (const row of rows) {
+      const key = row.userId.toString();
+      const dates = datesByUser.get(key) ?? [];
+      dates.push(hkDateString(row.checkedInAt));
+      datesByUser.set(key, dates);
+    }
+  }
+  return visits.map((visit) => {
+    const user = usersById.get(visit.data.userId.toString()) ?? null;
+    const monthPass = monthPassStateOf(user);
+    let chargeHint: string | null = null;
+    let chargeHintTone: 'ok' | 'warn' | null = null;
+    if (visit.data.checkedOutAt == null && visit.data.voidedAt == null) {
+      const outcome = hintFor(monthPass, visit.data.checkedInAt, datesByUser.get(visit.data.userId.toString()) ?? []);
+      chargeHint = outcome.reason;
+      chargeHintTone = outcome.reason ? (outcome.skip ? 'ok' : 'warn') : null;
+    }
+    return toCheckInView(visit.data, phoneOfIdentifiers(user?.data.identifiers), {
+      monthPass: monthPassViewOf(monthPass),
+      chargeHint,
+      chargeHintTone,
+    });
+  });
 };
 
 export const lookupCustomer = async (phone: string): Promise<LookupResult> => {
@@ -54,35 +85,60 @@ export const lookupCustomer = async (phone: string): Promise<LookupResult> => {
   try {
     const user = await User.getByIdentifier('phone', normalized);
     if (!user) {
-      return {
-        success: true,
-        customer: {
-          phone: normalized,
-          exists: false,
-          visitCount: 0,
-          lastVisitAt: null,
-          hasOpenVisit: false,
-        },
-      };
+      return emptyCustomer(normalized);
     }
-    const [visitCount, lastVisitAt, openVisit] = await Promise.all([
+    const now = moment().unix();
+    const [visitCount, lastVisitAt, openVisit, dates] = await Promise.all([
       CheckIn.countByUserId(user.data._id),
       CheckIn.latestByUserId(user.data._id),
       CheckIn.findOpenByUserId(user.data._id),
+      weekDatesFor(user.data._id, now),
     ]);
+    const outcome = hintFor(monthPassStateOf(user), now, dates);
     return {
       success: true,
       customer: {
         phone: normalized,
         exists: true,
+        userId: user.data._id.toString(),
         visitCount,
         lastVisitAt,
         hasOpenVisit: openVisit !== null,
+        monthPass: monthPassViewOf(monthPassStateOf(user)),
+        weekVisitDates: [...new Set(dates)].sort(),
+        chargeHint: outcome.reason,
+        chargeHintTone: outcome.reason ? (outcome.skip ? 'ok' : 'warn') : null,
       },
     };
-  } catch (e) {
-    unstable_rethrow(e);
-    console.error(e);
+  } catch (error) {
+    unstable_rethrow(error);
+    console.error(error);
+    return { success: false, errors: unknownError() };
+  }
+};
+
+export const previewCheckInHint = async (input: { userId: string; checkedInAt: number }): Promise<HintResult> => {
+  await requireAdmin();
+  const parsed = hintInputSchema.safeParse(input);
+  if (!parsed.success) {
+    return { success: false, errors: issuesFrom(parsed.error) };
+  }
+  try {
+    const user = await User.getByObjectId(new ObjectId(parsed.data.userId));
+    if (!user) {
+      return { success: false, errors: [{ path: 'userId', message: 'Customer not found' }] };
+    }
+    const dates = await weekDatesFor(user.data._id, parsed.data.checkedInAt);
+    const outcome = hintFor(monthPassStateOf(user), parsed.data.checkedInAt, dates);
+    return {
+      success: true,
+      chargeHint: outcome.reason,
+      chargeHintTone: outcome.reason ? (outcome.skip ? 'ok' : 'warn') : null,
+      weekVisitDates: [...new Set(dates)].sort(),
+    };
+  } catch (error) {
+    unstable_rethrow(error);
+    console.error(error);
     return { success: false, errors: unknownError() };
   }
 };
@@ -91,11 +147,13 @@ export const checkIn = async (input: {
   phone: string;
   checkedInAt: number;
   createIfMissing: boolean;
+  manualSkip?: boolean;
+  skipRemark?: string;
 }): Promise<VisitResult> => {
   await requireAdmin();
   const parsed = checkInInputSchema.safeParse(input);
   if (!parsed.success) {
-    return { success: false, errors: issues(parsed.error) };
+    return { success: false, errors: issuesFrom(parsed.error) };
   }
   const phone = toE164(parsed.data.phone);
   if (!phone) {
@@ -119,60 +177,12 @@ export const checkIn = async (input: {
         errors: [{ path: '.', message: 'This customer is already checked in' }],
       };
     }
-    const visit = await CheckIn.create(user.data._id, parsed.data.checkedInAt);
-    return { success: true, visit: viewOf(visit, phone) };
-  } catch (e) {
-    unstable_rethrow(e);
-    console.error(e);
-    return { success: false, errors: unknownError() };
-  }
-};
-
-export const checkOut = async (input: { id: string; checkedOutAt: number }): Promise<VisitResult> => {
-  await requireAdmin();
-  const parsed = checkOutInputSchema.safeParse(input);
-  if (!parsed.success) {
-    return { success: false, errors: issues(parsed.error) };
-  }
-  try {
-    const visit = await CheckIn.getById(new ObjectId(parsed.data.id));
-    if (!visit || visit.data.checkedOutAt !== null) {
-      return { success: false, errors: [{ path: 'id', message: 'Visit not found' }] };
-    }
-    if (parsed.data.checkedOutAt < visit.data.checkedInAt) {
-      return {
-        success: false,
-        errors: [{ path: 'checkedOutAt', message: 'Checkout time must be at or after check-in' }],
-      };
-    }
-    const updated = await CheckIn.checkout(visit.data._id, parsed.data.checkedOutAt);
-    if (!updated) {
-      return { success: false, errors: [{ path: 'id', message: 'Visit not found' }] };
-    }
-    const user = await User.getByObjectId(updated.data.userId);
-    return { success: true, visit: viewOf(updated, user ? phoneOf(user) : '') };
-  } catch (e) {
-    unstable_rethrow(e);
-    console.error(e);
-    return { success: false, errors: unknownError() };
-  }
-};
-
-export const removeCheckIn = async (id: string): Promise<RemoveResult> => {
-  await requireAdmin();
-  const parsed = visitIdSchema.safeParse(id);
-  if (!parsed.success) {
-    return { success: false, errors: issues(parsed.error) };
-  }
-  try {
-    const removed = await CheckIn.deleteOpen(new ObjectId(parsed.data));
-    if (!removed) {
-      return { success: false, errors: [{ path: 'id', message: 'Visit not found' }] };
-    }
-    return { success: true, id: parsed.data };
-  } catch (e) {
-    unstable_rethrow(e);
-    console.error(e);
+    const manualSkip = parsed.data.manualSkip ? { remark: parsed.data.skipRemark } : null;
+    const visit = await CheckIn.create(user.data._id, parsed.data.checkedInAt, manualSkip);
+    return { success: true, visit: await viewFor(visit) };
+  } catch (error) {
+    unstable_rethrow(error);
+    console.error(error);
     return { success: false, errors: unknownError() };
   }
 };
@@ -181,12 +191,22 @@ export const undoCheckOut = async (id: string): Promise<VisitResult> => {
   await requireAdmin();
   const parsed = visitIdSchema.safeParse(id);
   if (!parsed.success) {
-    return { success: false, errors: issues(parsed.error) };
+    return { success: false, errors: issuesFrom(parsed.error) };
   }
   try {
     const visit = await CheckIn.getById(new ObjectId(parsed.data));
-    if (!visit || visit.data.checkedOutAt === null) {
+    if (!visit || visit.data.checkedOutAt == null) {
       return { success: false, errors: [{ path: 'id', message: 'Visit not found' }] };
+    }
+    if (visit.data.voidedAt != null) {
+      return { success: false, errors: [{ path: '.', message: 'This visit is voided' }] };
+    }
+    const status = visit.data.payment?.status;
+    if (status === 'paid' || status === 'refunded' || status === 'void') {
+      return {
+        success: false,
+        errors: [{ path: '.', message: 'This payment is already recorded. Void the visit or mark it refunded instead.' }],
+      };
     }
     const oldestAllowed = moment().unix() - UNDO_WINDOW_SECONDS;
     if (visit.data.checkedOutAt < oldestAllowed) {
@@ -202,11 +222,10 @@ export const undoCheckOut = async (id: string): Promise<VisitResult> => {
         errors: [{ path: '.', message: 'Undo is only available for 5 hours after checkout' }],
       };
     }
-    const user = await User.getByObjectId(updated.data.userId);
-    return { success: true, visit: viewOf(updated, user ? phoneOf(user) : '') };
-  } catch (e) {
-    unstable_rethrow(e);
-    console.error(e);
+    return { success: true, visit: await viewFor(updated) };
+  } catch (error) {
+    unstable_rethrow(error);
+    console.error(error);
     return { success: false, errors: unknownError() };
   }
 };

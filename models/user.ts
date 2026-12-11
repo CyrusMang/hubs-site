@@ -1,6 +1,6 @@
 import moment from 'moment';
 import { Filter, ObjectId } from 'mongodb';
-import { dbend, dbstart } from '@/utils/mongodb';
+import { dbend, dbstart, withDb } from '@/utils/mongodb';
 import Session from '@/models/session';
 
 import type { 
@@ -9,6 +9,7 @@ import type {
   UserNormalizedType,
   UserProps,
   CreateUserInputSchema,
+  MonthPassRecord,
 } from '@/types/user';
 
 class User {
@@ -241,6 +242,16 @@ class User {
     } finally {
       if (threadid) dbend(threadid);
     }
+  }
+  static updateMonthPass = async (id: ObjectId, monthPass: MonthPassRecord): Promise<User | null> => {
+    return withDb(async (db) => {
+      const updated = await db.collection<UserProps>('users').findOneAndUpdate(
+        { _id: id, status: { $ne: 'deleted' } },
+        { $set: { monthPass, updatedAt: monthPass.updatedAt } },
+        { returnDocument: 'after' },
+      );
+      return updated ? new User(updated) : null;
+    });
   }
 }
 

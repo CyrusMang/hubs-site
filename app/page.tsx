@@ -1,4 +1,9 @@
 import Image from "next/image";
+import Pricing from "@/models/pricing";
+import { DEFAULT_PRICING_RULES, type PricingRules } from "@/types/pricing";
+import { formatHkdPublic } from "@/utils/money";
+
+export const dynamic = "force-dynamic";
 
 type PriceRow = {
   name: string;
@@ -6,22 +11,31 @@ type PriceRow = {
   note?: string;
 };
 
-const priceList: PriceRow[] = [
-  { name: "Hour Pass", price: "HKD 39" },
-  { name: "Day Pass", price: "HKD 98" },
-  {
-    name: "Hot Desk · 3 days/week",
-    price: "HKD 988/mo",
-    note: "* Monday to Friday only",
-  },
-  {
-    name: "Hot Desk · 5 days/week",
-    price: "HKD 1588/mo",
-    note: "* Monday to Friday only",
-  },
-];
+async function readPricing(): Promise<PricingRules> {
+  try {
+    return await Pricing.getCurrent();
+  } catch (error) {
+    console.error(error);
+    return DEFAULT_PRICING_RULES;
+  }
+}
 
-export default function Home() {
+export default async function Home() {
+  const pricing = await readPricing();
+  const priceList: PriceRow[] = [
+    { name: "Hour Pass", price: `HKD ${formatHkdPublic(pricing.hourPassPriceCents)}` },
+    { name: "Day Pass", price: `HKD ${formatHkdPublic(pricing.dayPassPriceCents)}` },
+    {
+      name: "Hot Desk · 3 days/week",
+      price: `HKD ${formatHkdPublic(pricing.hotDesk3PriceCents)}/mo`,
+      note: "* Monday to Friday only",
+    },
+    {
+      name: "Hot Desk · 5 days/week",
+      price: `HKD ${formatHkdPublic(pricing.hotDesk5PriceCents)}/mo`,
+      note: "* Monday to Friday only",
+    },
+  ];
   return (
     <main className="relative flex min-h-screen flex-col overflow-x-hidden bg-[radial-gradient(circle_at_top,_#f5efe3_0%,_#efe6d6_42%,_#e8dcc8_100%)] text-stone-900">
       <div className="pointer-events-none absolute -left-24 top-16 h-64 w-64 rounded-full bg-amber-200/40 blur-3xl" />
