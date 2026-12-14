@@ -1,4 +1,4 @@
-import { MongoClient } from "mongodb";
+import { MongoClient, type Db } from "mongodb";
 
 export const client = new MongoClient(process.env.MONGODB_CONNECTION_STRING!);
 
@@ -21,6 +21,17 @@ export const dbend = (threasid: string) => {
   const index = threads.indexOf(threasid);
   if (index > -1) {
     threads.splice(index, 1);
+  }
+}
+
+export async function withDb<T>(fn: (db: Db) => Promise<T>): Promise<T> {
+  let threadid: string | null = null;
+  try {
+    const [db, tid] = await dbstart();
+    threadid = tid;
+    return await fn(db);
+  } finally {
+    if (threadid) dbend(threadid);
   }
 }
 
